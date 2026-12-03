@@ -49,17 +49,24 @@ public static class UsbCopyEndpoints
 
             var buffer = new byte[CopyBufferSize];
             long remaining = packageSource.Length;
-            while (remaining > 0)
+            try
             {
-                var toRead = (int)Math.Min(buffer.Length, remaining);
-                int read = await fileStream.ReadAsync(buffer.AsMemory(0, toRead), httpContext.RequestAborted);
-                if (read <= 0)
+                while (remaining > 0)
                 {
-                    break;
-                }
+                    var toRead = (int)Math.Min(buffer.Length, remaining);
+                    int read = await fileStream.ReadAsync(buffer.AsMemory(0, toRead), httpContext.RequestAborted);
+                    if (read <= 0)
+                    {
+                        break;
+                    }
 
-                await httpContext.Response.Body.WriteAsync(buffer.AsMemory(0, read), httpContext.RequestAborted);
-                remaining -= read;
+                    await httpContext.Response.Body.WriteAsync(buffer.AsMemory(0, read), httpContext.RequestAborted);
+                    remaining -= read;
+                }
+            }
+            catch (OperationCanceledException) when (httpContext.RequestAborted.IsCancellationRequested)
+            {
+                //კლიენტმა კავშირი გაწყვიტა — ჩვეულებრივი სიტუაციაა, შეცდომად არ ვთვლით
             }
         }
     }
