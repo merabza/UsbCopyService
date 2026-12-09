@@ -4,16 +4,16 @@
     <ManagePackageVersionsCentrally>true</ManagePackageVersionsCentrally>
   </PropertyGroup>
   <ItemGroup>
-    <PackageVersion Include="ParametersManagement.LibFileParameters" Version="1.0.9832.25885" />
+    <PackageVersion Include="ParametersManagement.LibFileParameters" Version="1.0.9839.33945" />
     <PackageVersion Include="SonarAnalyzer.CSharp" Version="10.38.0.16364" />
-    <PackageVersion Include="SystemTools.SystemToolsShared" Version="1.0.9832.25741" />
-    <PackageVersion Include="ToolsManagement.FileManagersMain" Version="1.0.9836.33498" />
-    <PackageVersion Include="UsbCopyServiceShared.Contracts" Version="0.0.9811.42493" />
-    <PackageVersion Include="WebSystemTools.ApiExceptionHandler" Version="1.0.9832.26023" />
-    <PackageVersion Include="WebSystemTools.ApiKeyIdentity" Version="1.0.9832.26023" />
-    <PackageVersion Include="WebSystemTools.SerilogLogger" Version="1.0.9832.26023" />
-    <PackageVersion Include="WebSystemTools.SwaggerTools" Version="1.0.9832.26023" />
-    <PackageVersion Include="WebSystemTools.TestToolsApi" Version="1.0.9832.26023" />
-    <PackageVersion Include="WebSystemTools.WindowsServiceTools" Version="1.0.9832.26023" />
+    <PackageVersion Include="SystemTools.SystemToolsShared" Version="1.0.9839.31113" />
+    <PackageVersion Include="ToolsManagement.FileManagersMain" Version="1.0.9839.33997" />
+    <PackageVersion Include="UsbCopyServiceShared.Contracts" Version="0.0.9839.33974" />
+    <PackageVersion Include="WebSystemTools.ApiExceptionHandler" Version="1.0.9839.34026" />
+    <PackageVersion Include="WebSystemTools.ApiKeyIdentity" Version="1.0.9839.34026" />
+    <PackageVersion Include="WebSystemTools.SerilogLogger" Version="1.0.9839.34026" />
+    <PackageVersion Include="WebSystemTools.SwaggerTools" Version="1.0.9839.34026" />
+    <PackageVersion Include="WebSystemTools.TestToolsApi" Version="1.0.9839.34026" />
+    <PackageVersion Include="WebSystemTools.WindowsServiceTools" Version="1.0.9839.34026" />
   </ItemGroup>
 </Project>
