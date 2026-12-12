@@ -39,5 +39,6 @@
     <Project Path="../WebSystemTools/WebSystemTools.TestToolsData/WebSystemTools.TestToolsData.csproj" />
     <Project Path="../WebSystemTools/WebSystemTools.WindowsServiceTools/WebSystemTools.WindowsServiceTools.csproj" />
   </Folder>
+  <Project Path="UsbCopyService.Tests/UsbCopyService.Tests.csproj" />
   <Project Path="UsbCopyService/UsbCopyService.csproj" />
 </Solution>

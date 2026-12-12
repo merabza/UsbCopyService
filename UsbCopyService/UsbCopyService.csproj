@@ -7,7 +7,7 @@
   <ItemGroup>
     <PackageReference Include="ParametersManagement.LibFileParameters" />
     <PackageReference Include="SystemTools.SystemToolsShared" />
-    <PackageReference Include="ToolsManagement.FileManagersMain" />
+    <ProjectReference Include="..\..\ToolsManagement\ToolsManagement.FileManagersMain\ToolsManagement.FileManagersMain.csproj" />
     <PackageReference Include="UsbCopyServiceShared.Contracts" />
     <PackageReference Include="WebSystemTools.ApiExceptionHandler" />
     <PackageReference Include="WebSystemTools.ApiKeyIdentity" />

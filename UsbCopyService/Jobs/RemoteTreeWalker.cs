@@ -10,7 +10,8 @@ using ToolsManagement.FileManagersMain;
 namespace UsbCopyService.Jobs;
 
 //წყაროს (FTP ან დისკი) ხის რეკურსიული დათვალიერება UsbCopy-ს წესებით:
-//გამორიცხვის მასკები, '#'/'@' საქაღალდეების გამოტოვება, თარიღიანი ჯგუფებიდან მხოლოდ უახლესის შერჩევა
+//გამორიცხვის მასკები, '#'/'@' საქაღალდეების გამოტოვება, თარიღიანი ჯგუფებიდან მხოლოდ უახლესის შერჩევა.
+//შერჩეული ფაილი მაშინვე გადაეცემა onFileSelected-ს, რომ მისმა ჩამოტვირთვამ დათვალიერების დასრულებას არ დაელოდოს
 public sealed class RemoteTreeWalker
 {
     private const string TimestampMask = "yyyyMMddHHmmssfffffff";
@@ -18,11 +19,11 @@ public sealed class RemoteTreeWalker
     private readonly string[] _excludes;
     private readonly HashSet<string> _existingFiles;
     private readonly FileManager _fileManager;
-    private readonly Func<string, Task> _progress;
+    private readonly StagingProgress _progress;
 
     // ReSharper disable once ConvertToPrimaryConstructor
     public RemoteTreeWalker(FileManager fileManager, string[] excludes, HashSet<string> existingFiles,
-        Func<string, Task> progress)
+        StagingProgress progress)
     {
         _fileManager = fileManager;
         _excludes = excludes;
@@ -30,41 +31,29 @@ public sealed class RemoteTreeWalker
         _progress = progress;
     }
 
-    public async Task<WalkResult> CollectAsync(CancellationToken cancellationToken = default)
+    public async Task<WalkResult> CollectAsync(Func<RemoteFileEntry, CancellationToken, ValueTask> onFileSelected,
+        CancellationToken cancellationToken = default)
     {
         List<RemoteFileEntry> files = [];
         var skippedExisting = 0;
-        await ProcessFolder(files, null, () => skippedExisting++, cancellationToken);
+        await ProcessFolder(files, null, onFileSelected, () => skippedExisting++, cancellationToken);
         return new WalkResult(files, skippedExisting);
     }
 
-    private async Task ProcessFolder(List<RemoteFileEntry> files, string? afterRootPath, Action onSkippedExisting,
+    private async Task ProcessFolder(List<RemoteFileEntry> files, string? afterRootPath,
+        Func<RemoteFileEntry, CancellationToken, ValueTask> onFileSelected, Action onSkippedExisting,
         CancellationToken cancellationToken)
     {
         cancellationToken.ThrowIfCancellationRequested();
 
-        List<string> folderNames = _fileManager.GetFolderNames(afterRootPath, null);
-        foreach (string folderName in folderNames.OrderBy(o => o, StringComparer.Ordinal))
-        {
-            string folderAfterRootFullName = _fileManager.PathCombine(afterRootPath, folderName);
-            if (NeedExclude(folderAfterRootFullName))
-            {
-                continue;
-            }
+        DirectoryEntries directoryEntries = ReadFolder(afterRootPath);
+        _progress.FolderScanned();
 
-            //სპეციალური სიმბოლოებიანი საქაღალდეები არ კოპირდება (როგორც UsbCopy-შია)
-            if (folderName.Contains('#') || folderName.Contains('@'))
-            {
-                continue;
-            }
-
-            await _progress($"Scanning {folderAfterRootFullName}");
-            await ProcessFolder(files, folderAfterRootFullName, onSkippedExisting, cancellationToken);
-        }
-
+        //ჯერ ამ საქაღალდის ფაილები გაიცემა და მერე ხდება ქვესაქაღალდეებში ჩასვლა, რომ ჩამოტვირთვა რაც შეიძლება ადრე დაიწყოს.
+        //რიგი გეგმაზე არ მოქმედებს — PackagePlanner ფაილებს WirePath-ით ალაგებს
         List<MyFileInfo> folderFiles =
         [
-            .. _fileManager.GetFilesWithInfo(afterRootPath, null).Where(file =>
+            .. directoryEntries.Files.Where(file =>
                 !NeedExclude(_fileManager.PathCombine(afterRootPath, file.FileName)))
         ];
 
@@ -83,7 +72,40 @@ public sealed class RemoteTreeWalker
                 continue;
             }
 
-            files.Add(new RemoteFileEntry(afterRootPath, fileInfo.FileName, wirePath, fileInfo.FileLength));
+            var entry = new RemoteFileEntry(afterRootPath, fileInfo.FileName, wirePath, fileInfo.FileLength);
+            files.Add(entry);
+            _progress.FileFound(entry.FileLength);
+            await onFileSelected(entry, cancellationToken);
+        }
+
+        foreach (string folderName in directoryEntries.FolderNames.OrderBy(o => o, StringComparer.Ordinal))
+        {
+            string folderAfterRootFullName = _fileManager.PathCombine(afterRootPath, folderName);
+            if (NeedExclude(folderAfterRootFullName))
+            {
+                continue;
+            }
+
+            //სპეციალური სიმბოლოებიანი საქაღალდეები არ კოპირდება (როგორც UsbCopy-შია)
+            if (folderName.Contains('#') || folderName.Contains('@'))
+            {
+                continue;
+            }
+
+            await ProcessFolder(files, folderAfterRootFullName, onFileSelected, onSkippedExisting, cancellationToken);
+        }
+    }
+
+    //საქაღალდე ერთი წაკითხვით; წაკითხვის შეცდომა სამუშაოს აჩერებს — ჩუმად გამოტოვებული საქაღალდე ბექაპიდან ფაილებს დაკარგავდა
+    private DirectoryEntries ReadFolder(string? afterRootPath)
+    {
+        try
+        {
+            return _fileManager.GetDirectoryEntries(afterRootPath);
+        }
+        catch (Exception e) when (e is not OperationCanceledException)
+        {
+            throw new UsbCopyJobException($"Cannot read source folder {afterRootPath ?? "(root)"}: {e.Message}", e);
         }
     }
 

@@ -30,6 +30,10 @@ public sealed class UsbCopySettings
     //გაშვებისას სამუშაო საქაღალდეში დარჩენილი აღუდგენელი (state-ის გარეშე ან ვადაგასული) job_* ქვესაქაღალდეების წაშლა
     public bool CleanWorkPathOnStart { get; set; } = true;
 
+    //რამდენი ფაილი ჩამოიტვირთოს წყაროდან ერთდროულად (1 — სათითაოდ). თითო ჩამოტვირთვა საკუთარ FTP კავშირს ხსნის,
+    //დათვალიერებაც ცალკე კავშირს იყენებს, ამიტომ მნიშვნელობა FTP სერვერის კავშირების ლიმიტს უნდა ეტეოდეს
+    public int MaxParallelDownloads { get; set; } = 3;
+
     public Dictionary<string, FileStorageData> FileStorages { get; set; } = new();
 
     public Dictionary<string, ExcludeSet> ExcludeSets { get; set; } = new();

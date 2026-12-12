@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Diagnostics;
 using System.Globalization;
 using System.IO;
 using System.IO.Compression;
@@ -180,8 +181,6 @@ public sealed class CopyJob : IDisposable
                 return false;
             }
 
-            _connectionId = connectionId;
-
             try
             {
                 //TTL-ის გამორთვა — კლიენტი ისევ ჩვენთანაა
@@ -192,6 +191,8 @@ public sealed class CopyJob : IDisposable
                 return false;
             }
 
+            //კავშირი მხოლოდ წარმატებული მიბმის შემდეგ ფიქსირდება — ჩავარდნილმა მიბმამ სამუშაო უცხო კავშირზე არ უნდა დატოვოს
+            _connectionId = connectionId;
             _attachedTcs.TrySetResult();
             _detachedTcs = NewTcs();
             return true;
@@ -280,36 +281,45 @@ public sealed class CopyJob : IDisposable
         }
     }
 
-    //Staging ფაზა: წყაროს დათვალიერება, ფაილების ჩამოტვირთვა (უკვე ჩამოტვირთულების გამოტოვებით) და გეგმის აგება
+    //Staging ფაზა: წყაროს დათვალიერება და ფაილების ჩამოტვირთვა ერთდროულად (უკვე ჩამოტვირთულების გამოტოვებით),
+    //შემდეგ გეგმის აგება. ჩამოტვირთვა იწყება, როგორც კი პირველი საქაღალდის ფაილები შეირჩევა
     private async Task<List<PlannedPackage>> PrepareStagingAndPlan(CancellationToken cancellationToken)
     {
         Directory.CreateDirectory(_srcDir);
         Directory.CreateDirectory(_outDir);
         JobStateStore.Save(_workDir, _state);
 
-        (FileManager fileManager, WalkResult walkResult) = await CollectFiles(cancellationToken);
+        FileManager fileManager = CreateSourceFileManager();
+        var progress = new StagingProgress(SendProgress);
+        var walker = new RemoteTreeWalker(fileManager, GetExcludes(fileManager),
+            new HashSet<string>(_state.ExistingFiles, StringComparer.OrdinalIgnoreCase), progress);
+        var pipeline = new StagingPipeline(walker,
+            (entry, token) => DownloadEntry(fileManager, entry, progress, token),
+            (walkResult, token) => OnWalkCompleted(walkResult, progress, token), _settings.MaxParallelDownloads);
 
-        _state.FilesTotal = walkResult.Files.Count;
-        _state.FilesSkipped = walkResult.SkippedExisting;
-        _state.BytesOriginal = walkResult.Files.Sum(f => f.FileLength);
-
-        await SendProgress(
-            $"Selected {_state.FilesTotal} files ({_state.BytesOriginal} bytes), skipped {_state.FilesSkipped} existing",
-            cancellationToken);
-
-        List<PlannedPackage> plan = [];
-        if (walkResult.Files.Count > 0)
+        // ReSharper disable once using
+        using var reporterCts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+        Task reporterTask = progress.RunReporterAsync(reporterCts.Token);
+        WalkResult stagedWalkResult;
+        try
         {
-            //აღდგენისას უკვე ჩამოტვირთული (ზომით დამთხვეული) ფაილები ხელახლა აღარ მოგვაქვს
-            List<RemoteFileEntry> filesToDownload = [.. walkResult.Files.Where(f => !IsAlreadyStaged(f))];
-
-            CheckFreeSpace(filesToDownload);
-
-            await DownloadAll(fileManager, filesToDownload, cancellationToken);
-
-            plan = PackagePlanner.Plan(walkResult.Files, _settings.SmallFileMaxSizeBytes,
-                _settings.ArchiveVolumeMaxSizeBytes, _settings.PartMaxSizeBytes);
+            stagedWalkResult = await pipeline.RunAsync(cancellationToken);
         }
+        finally
+        {
+            await reporterCts.CancelAsync();
+            await reporterTask;
+        }
+
+        string stagingSummary = progress.BuildSummary();
+        await SendProgress(stagingSummary, cancellationToken);
+        if (_logger.IsEnabled(LogLevel.Information))
+        {
+            _logger.LogInformation("Job {JobId} staging finished: {StagingSummary}", JobId, stagingSummary);
+        }
+
+        List<PlannedPackage> plan = PackagePlanner.Plan(stagedWalkResult.Files, _settings.SmallFileMaxSizeBytes,
+            _settings.ArchiveVolumeMaxSizeBytes, _settings.PartMaxSizeBytes);
 
         _state.Plan = [.. plan.Select(PlannedPackageState.From)];
         _state.Phase = EJobPhase.Transferring;
@@ -398,59 +408,72 @@ public sealed class CopyJob : IDisposable
         return File.Exists(localFullPath) && new FileInfo(localFullPath).Length == entry.FileLength;
     }
 
-    private async Task<(FileManager FileManager, WalkResult WalkResult)> CollectFiles(
-        CancellationToken cancellationToken)
+    //FileManager-ის ერთი ეგზემპლარი ყველა ერთდროულ მონაწილეს ემსახურება: დაშორებული საცავი ყოველ ოპერაციაზე
+    //საკუთარ კავშირს ხსნის, დისკის საცავი კი მდგომარეობას არ ინახავს
+    private FileManager CreateSourceFileManager()
     {
         if (_fileStorageData is null)
         {
             throw new UsbCopyJobException($"File storage for project {_state.ProjectName} is not configured");
         }
 
-        FileManager fileManager = FileManagersFactoryExt.CreateFileManager(false, _logger, _srcDir, _fileStorageData) ??
-                                  throw new UsbCopyJobException("fileManager does not created");
-
-        string[] excludes = [];
-        if (_excludeSet?.FolderFileMasks is { Count: > 0 })
-        {
-            excludes =
-            [
-                .. _excludeSet.FolderFileMasks.Select(s =>
-                    s.Replace(Path.DirectorySeparatorChar, fileManager.DirectorySeparatorChar))
-            ];
-        }
-
-        var existingFiles = new HashSet<string>(_state.ExistingFiles, StringComparer.OrdinalIgnoreCase);
-        var walker = new RemoteTreeWalker(fileManager, excludes, existingFiles,
-            message => SendProgress(message, cancellationToken));
-        WalkResult walkResult = await walker.CollectAsync(cancellationToken);
-        return (fileManager, walkResult);
+        return FileManagersFactoryExt.CreateFileManager(false, _logger, _srcDir, _fileStorageData) ??
+               throw new UsbCopyJobException("fileManager does not created");
     }
 
-    private void CheckFreeSpace(IReadOnlyCollection<RemoteFileEntry> files)
+    private string[] GetExcludes(FileManager fileManager)
     {
-        string? root = Path.GetPathRoot(Path.GetFullPath(_workDir));
-        if (string.IsNullOrEmpty(root))
+        if (_excludeSet?.FolderFileMasks is not { Count: > 0 })
         {
-            return;
+            return [];
         }
 
-        long needed = files.Sum(f => f.FileLength) + _settings.ArchiveVolumeMaxSizeBytes;
-        var driveInfo = new DriveInfo(root);
-        if (driveInfo.AvailableFreeSpace < needed)
-        {
-            throw new UsbCopyJobException(
-                $"Not enough free space on {root}: needed {needed} bytes, available {driveInfo.AvailableFreeSpace} bytes");
-        }
+        return
+        [
+            .. _excludeSet.FolderFileMasks.Select(s =>
+                s.Replace(Path.DirectorySeparatorChar, fileManager.DirectorySeparatorChar))
+        ];
     }
 
-    private async Task DownloadAll(FileManager fileManager, IReadOnlyCollection<RemoteFileEntry> files,
+    //დათვალიერება დასრულდა (ჩამოტვირთვა შესაძლოა ჯერ კიდევ მიმდინარეობს): სტატისტიკა და ადგილის შემოწმება
+    //ყველა ჯერ ჩამოუტვირთავი ფაილისთვის, რომ დისკის გავსება ჩამოტვირთვის ბოლოს არ აღმოჩნდეს
+    private async Task OnWalkCompleted(WalkResult walkResult, StagingProgress progress,
         CancellationToken cancellationToken)
     {
-        bool isDiskSource = fileManager is DiskFileManager;
+        progress.ScanCompleted();
 
-        foreach (RemoteFileEntry entry in files)
+        _state.FilesTotal = walkResult.Files.Count;
+        _state.FilesSkipped = walkResult.SkippedExisting;
+        _state.BytesOriginal = walkResult.Files.Sum(f => f.FileLength);
+
+        string scanDuration = ProgressFormat.Duration(progress.ScanElapsed ?? TimeSpan.Zero);
+        await SendProgress(
+            $"Selected {_state.FilesTotal} files ({_state.BytesOriginal} bytes), skipped {_state.FilesSkipped} existing; scan took {scanDuration}",
+            cancellationToken);
+
+        EnsureFreeSpace(walkResult.Files.Where(f => !IsAlreadyStaged(f)).Sum(f => f.FileLength) +
+                        StagingReserveBytes);
+    }
+
+    //ერთი ფაილის ჩამოტვირთვა staging-ში; ერთდროულად რამდენიმე ჩამომტვირთავი იძახებს.
+    //აღდგენისას უკვე ჩამოტვირთული (ზომით დამთხვეული) ფაილი ხელახლა აღარ მოგვაქვს
+    private Task DownloadEntry(FileManager fileManager, RemoteFileEntry entry, StagingProgress progress,
+        CancellationToken cancellationToken)
+    {
+        cancellationToken.ThrowIfCancellationRequested();
+
+        if (IsAlreadyStaged(entry))
         {
-            cancellationToken.ThrowIfCancellationRequested();
+            progress.FileAlreadyStaged(entry.FileLength);
+            return Task.CompletedTask;
+        }
+
+        long bytesInFlight = progress.DownloadStarted(entry.FileLength);
+        bool downloaded = false;
+        try
+        {
+            //ითვლება ყველა მიმდინარე ჩამოტვირთვის სრული ზომა — მათი ნაწილი უკვე დისკზეა, ამიტომ შემოწმება ფრთხილია
+            EnsureFreeSpace(bytesInFlight + StagingReserveBytes);
 
             string localFullPath = GetLocalFullPath(entry);
             string? localDir = Path.GetDirectoryName(localFullPath);
@@ -459,20 +482,51 @@ public sealed class CopyJob : IDisposable
                 Directory.CreateDirectory(localDir);
             }
 
-            await SendProgress($"Downloading {entry.WirePath}", cancellationToken);
+            if (_logger.IsEnabled(LogLevel.Debug))
+            {
+                _logger.LogDebug("Job {JobId} downloading {WirePath} ({FileLength} bytes)", JobId, entry.WirePath,
+                    entry.FileLength);
+            }
+
+            bool isDiskSource = fileManager is DiskFileManager;
 
             //წყვეტისას დარჩენილი შუალედური (.dwn) ფაილი ხელახლა ჩამოტვირთვას "already exists" შეცდომით ჩააგდებდა
             DeleteStaleDownloadTemp(entry, isDiskSource);
 
             //DiskFileManager afterRootPath-ს არ ითვალისწინებს, ამიტომ მას სრული ფარდობითი გზა გადაეცემა
-            bool downloaded = isDiskSource
+            downloaded = isDiskSource
                 ? fileManager.DownloadFile(GetNativeRelativePath(fileManager, entry), DownloadTempExtension)
                 : fileManager.DownloadFile(entry.FileName, DownloadTempExtension, entry.AfterRootPath);
+        }
+        finally
+        {
+            progress.DownloadFinished(entry.FileLength, downloaded);
+        }
 
-            if (!downloaded)
-            {
-                throw new UsbCopyJobException($"Cannot download file {entry.WirePath}");
-            }
+        if (!downloaded)
+        {
+            throw new UsbCopyJobException($"Cannot download file {entry.WirePath}");
+        }
+
+        return Task.CompletedTask;
+    }
+
+    //დისკის რეზერვი: ერთდროულად ორი არქივი შეიძლება არსებობდეს — მიწოდებული და წინასწარ მომზადებული
+    private long StagingReserveBytes => _settings.ArchiveVolumeMaxSizeBytes * 2;
+
+    private void EnsureFreeSpace(long neededBytes)
+    {
+        string? root = Path.GetPathRoot(Path.GetFullPath(_workDir));
+        if (string.IsNullOrEmpty(root))
+        {
+            return;
+        }
+
+        var driveInfo = new DriveInfo(root);
+        if (driveInfo.AvailableFreeSpace < neededBytes)
+        {
+            throw new UsbCopyJobException(
+                $"Not enough free space on {root}: needed {neededBytes} bytes, available {driveInfo.AvailableFreeSpace} bytes");
         }
     }
 
@@ -513,39 +567,103 @@ public sealed class CopyJob : IDisposable
         return Path.Combine(_outDir, "package_" + packageIndex.ToString("D4", CultureInfo.InvariantCulture) + ".zip");
     }
 
+    //პაკეტების მიწოდება რიგ-რიგობით. შემდეგი პაკეტი (zip, SHA256) მზადდება მაშინ, როცა კლიენტი მიმდინარეს იღებს,
+    //ამიტომ დადასტურების შემდეგ კლიენტი მომზადებას აღარ ელოდება
     private async Task ServePackages(List<PlannedPackage> plan, CancellationToken cancellationToken)
     {
-        for (int packageIndex = _state.NextPackageIndex; packageIndex < plan.Count; packageIndex++)
+        // ReSharper disable once using
+        using var preparingCts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+        Task<(PackageSource Source, PackageManifest Manifest, TimeSpan PrepareTime)>? preparing =
+            _state.NextPackageIndex < plan.Count
+                ? StartPreparing(plan, _state.NextPackageIndex, preparingCts.Token)
+                : null;
+        try
         {
-            cancellationToken.ThrowIfCancellationRequested();
-
-            PlannedPackage plannedPackage = plan[packageIndex];
-            (PackageSource source, PackageManifest manifest) =
-                await PreparePackage(plannedPackage, packageIndex, plan.Count, cancellationToken);
-
-            var ackTcs = new TaskCompletionSource<AckResult>(TaskCreationOptions.RunContinuationsAsynchronously);
-            _current = new PackageCurrent(source, ackTcs);
-
-            AckResult ackResult = await OfferAndWaitAck(manifest, ackTcs, cancellationToken);
-            _current = null;
-
-            if (!ackResult.Ok)
+            for (int packageIndex = _state.NextPackageIndex; packageIndex < plan.Count; packageIndex++)
             {
-                //კლიენტის უარი ნიშნავს, რომ პაკეტი ვერასდროს დამუშავდება — ამ სამუშაოს გაგრძელება უაზროა,
-                //მდგომარეობა იშლება, რომ შემდეგი გაშვება სუფთა სამუშაოთი დაიწყოს
-                CleanupWorkDir();
-                throw new UsbCopyJobException(
-                    $"Client rejected package {manifest.PackageId}: {ackResult.ErrorMessage ?? "unknown error"}");
+                cancellationToken.ThrowIfCancellationRequested();
+
+                PlannedPackage plannedPackage = plan[packageIndex];
+                long waitStart = Stopwatch.GetTimestamp();
+                (PackageSource source, PackageManifest manifest, TimeSpan prepareTime) =
+                    await (preparing ?? StartPreparing(plan, packageIndex, preparingCts.Token));
+                TimeSpan waitTime = Stopwatch.GetElapsedTime(waitStart);
+                preparing = packageIndex + 1 < plan.Count
+                    ? StartPreparing(plan, packageIndex + 1, preparingCts.Token)
+                    : null;
+
+                var ackTcs = new TaskCompletionSource<AckResult>(TaskCreationOptions.RunContinuationsAsynchronously);
+                _current = new PackageCurrent(source, ackTcs);
+
+                long deliverStart = Stopwatch.GetTimestamp();
+                AckResult ackResult = await OfferAndWaitAck(manifest, ackTcs, cancellationToken);
+                TimeSpan deliverTime = Stopwatch.GetElapsedTime(deliverStart);
+                _current = null;
+
+                if (!ackResult.Ok)
+                {
+                    //კლიენტის უარი ნიშნავს, რომ პაკეტი ვერასდროს დამუშავდება — ამ სამუშაოს გაგრძელება უაზროა,
+                    //მდგომარეობა იშლება, რომ შემდეგი გაშვება სუფთა სამუშაოთი დაიწყოს.
+                    //ჯერ ჩერდება წინასწარ დაწყებული შემდეგი პაკეტის მომზადება, რომ საქაღალდის წაშლას არ შეეჯახოს
+                    await StopPreparing(preparing, preparingCts);
+                    preparing = null;
+                    CleanupWorkDir();
+                    throw new UsbCopyJobException(
+                        $"Client rejected package {manifest.PackageId}: {ackResult.ErrorMessage ?? "unknown error"}");
+                }
+
+                //ჯერ მდგომარეობა ინახება, მერე იშლება staged ფაილები: წყვეტის შემთხვევაში ზედმეტი ფაილი დარჩება და არა პირიქით
+                _state.BytesTransferred += source.Length;
+                _state.NextPackageIndex = packageIndex + 1;
+                JobStateStore.Save(_workDir, _state);
+
+                CleanupAfterAck(plannedPackage, source);
+
+                if (_logger.IsEnabled(LogLevel.Information))
+                {
+                    _logger.LogInformation(
+                        "Job {JobId} package {PackageNumber}/{PackagesTotal} ({PackageType}, {TransferSize} bytes): prepared in {PrepareSeconds:F1}s, waited {WaitSeconds:F1}s for preparation, delivered in {DeliverSeconds:F1}s",
+                        JobId, packageIndex + 1, plan.Count, manifest.PackageType, manifest.TransferSize,
+                        prepareTime.TotalSeconds, waitTime.TotalSeconds, deliverTime.TotalSeconds);
+                }
+
+                await SendProgress($"Package {packageIndex + 1}/{plan.Count} delivered", cancellationToken);
             }
+        }
+        finally
+        {
+            //ადრეული გასვლისას (შეცდომა, გაუქმება) წინასწარ დაწყებული მომზადება უნდა გაჩერდეს და დასრულდეს,
+            //სანამ გამომძახებელი სამუშაო საქაღალდეს წაშლის
+            await StopPreparing(preparing, preparingCts);
+        }
+    }
 
-            //ჯერ მდგომარეობა ინახება, მერე იშლება staged ფაილები: წყვეტის შემთხვევაში ზედმეტი ფაილი დარჩება და არა პირიქით
-            _state.BytesTransferred += source.Length;
-            _state.NextPackageIndex = packageIndex + 1;
-            JobStateStore.Save(_workDir, _state);
+    //პაკეტის მომზადება ფონურად; ხანგრძლივობა ლოგისთვის ბრუნდება
+    private Task<(PackageSource Source, PackageManifest Manifest, TimeSpan PrepareTime)> StartPreparing(
+        List<PlannedPackage> plan, int packageIndex, CancellationToken cancellationToken)
+    {
+        return Task.Run(async () =>
+        {
+            long prepareStart = Stopwatch.GetTimestamp();
+            (PackageSource source, PackageManifest manifest) =
+                await PreparePackage(plan[packageIndex], packageIndex, plan.Count, cancellationToken);
+            return (Source: source, Manifest: manifest, PrepareTime: Stopwatch.GetElapsedTime(prepareStart));
+        }, CancellationToken.None);
+    }
 
-            CleanupAfterAck(plannedPackage, source);
+    //წინასწარ დაწყებული მომზადების გაჩერება და დასრულების მოლოდინი; მისი შედეგი და შეცდომა აღარ გვჭირდება
+    private async Task StopPreparing(Task? preparing, CancellationTokenSource preparingCts)
+    {
+        if (preparing is null)
+        {
+            return;
+        }
 
-            await SendProgress($"Package {packageIndex + 1}/{plan.Count} delivered", cancellationToken);
+        await preparingCts.CancelAsync();
+        await preparing.ConfigureAwait(ConfigureAwaitOptions.SuppressThrowing);
+        if (preparing.IsFaulted && _logger.IsEnabled(LogLevel.Debug))
+        {
+            _logger.LogDebug(preparing.Exception, "Job {JobId} discarded a package prepared ahead", JobId);
         }
     }
 

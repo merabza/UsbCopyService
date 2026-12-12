@@ -231,18 +231,23 @@ public sealed class JobManager
     {
         lock (_sync)
         {
-            if (!_jobsByConnection.TryRemove(connectionId, out CopyJob? job))
+            //რეესტრი სამუშაოს არ ფლობს, ამიტომ ამოშლა მნიშვნელობით ხდება და სამუშაო აქ არ ნადგურდება (Dispose):
+            //მისი გაუქმების წყარო TTL-ის ტაიმერს ინახავს და ხელახალ მიბმასაც სჭირდება — სამუშაო თავს თვითონ
+            //ათავისუფლებს დასრულებისას (RunAndCleanup). რეესტრის ყველა ცვლილება _sync-ის ქვეშ ხდება
+            if (!_jobsByConnection.TryGetValue(connectionId, out CopyJob? job))
             {
                 return;
             }
+
+            _jobsByConnection.TryRemove(new KeyValuePair<string, CopyJob>(connectionId, job));
 
             if (_logger.IsEnabled(LogLevel.Information))
             {
                 _logger.LogInformation("Connection {ConnectionId} disconnected, detaching job {JobId}", connectionId,
                     job.JobId);
             }
+
             job.Detach();
-            job.Dispose();
         }
     }
 
