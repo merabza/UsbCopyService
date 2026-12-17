@@ -10,7 +10,7 @@
     <PackageVersion Include="ParametersManagement.LibFileParameters" Version="1.0.9840.39810" />
     <PackageVersion Include="SonarAnalyzer.CSharp" Version="10.38.0.16364" />
     <PackageVersion Include="SystemTools.SystemToolsShared" Version="1.0.9839.31113" />
-    <PackageVersion Include="ToolsManagement.FileManagersMain" Version="1.0.9846.24832" />
+    <PackageVersion Include="ToolsManagement.FileManagersMain" Version="1.0.9847.21104" />
     <PackageVersion Include="UsbCopyServiceShared.Contracts" Version="0.0.9839.33974" />
     <PackageVersion Include="WebSystemTools.ApiExceptionHandler" Version="1.0.9840.38797" />
     <PackageVersion Include="WebSystemTools.ApiKeyIdentity" Version="1.0.9840.38797" />
