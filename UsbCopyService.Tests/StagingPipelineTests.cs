@@ -1,6 +1,5 @@
 using System;
 using System.Collections.Concurrent;
-using System.Collections.Generic;
 using System.Globalization;
 using System.IO;
 using System.Threading;
@@ -15,7 +14,7 @@ public sealed class StagingPipelineTests
 
     private static RemoteTreeWalker CreateWalker(FakeFileManager fileManager)
     {
-        return new RemoteTreeWalker(fileManager, [], new HashSet<string>(StringComparer.OrdinalIgnoreCase),
+        return new RemoteTreeWalker(fileManager, [], [with(StringComparer.OrdinalIgnoreCase)],
             new StagingProgress((_, _) => Task.CompletedTask));
     }
 
@@ -69,12 +68,11 @@ public sealed class StagingPipelineTests
         fileManager.AddFile("a.txt");
         fileManager.AddFile("sub/b.txt");
         WalkResult? completedWalk = null;
-        var pipeline = new StagingPipeline(CreateWalker(fileManager), (_, _) => Task.CompletedTask,
-            (walkResult, _) =>
-            {
-                completedWalk = walkResult;
-                return Task.CompletedTask;
-            }, 2);
+        var pipeline = new StagingPipeline(CreateWalker(fileManager), (_, _) => Task.CompletedTask, (walkResult, _) =>
+        {
+            completedWalk = walkResult;
+            return Task.CompletedTask;
+        }, 2);
 
         // Act
         WalkResult result = await pipeline.RunAsync(CancellationToken.None).WaitAsync(TestTimeout);
@@ -160,7 +158,8 @@ public sealed class StagingPipelineTests
         fileManager.AddFile("later/next.txt");
         fileManager.AddFile("later/deeper/last.txt");
         TaskCompletionSource laterGate = fileManager.BlockFolder("later");
-        var pipelineToken = new TaskCompletionSource<CancellationToken>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var pipelineToken =
+            new TaskCompletionSource<CancellationToken>(TaskCreationOptions.RunContinuationsAsynchronously);
         var pipeline = new StagingPipeline(CreateWalker(fileManager), (_, token) =>
         {
             pipelineToken.TrySetResult(token);

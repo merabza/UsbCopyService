@@ -1,5 +1,6 @@
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
+using Serilog;
 using UsbCopyService.Jobs;
 using UsbCopyService.Settings;
 using WebSystemTools.ApiKeyIdentity.DependencyInjection;
@@ -11,8 +12,8 @@ public static class UsbCopyServiceDependencyInjection
     //existingFiles სიის მისაღებად საკმარისზე დიდი ზღვარი
     private const long MaximumReceiveMessageSize = 64L * 1024L * 1024L;
 
-    public static IServiceCollection AddUsbCopyServices(this IServiceCollection services,
-        Serilog.ILogger? debugLogger, IConfiguration configuration)
+    public static IServiceCollection AddUsbCopyServices(this IServiceCollection services, ILogger? debugLogger,
+        IConfiguration configuration)
     {
         debugLogger?.Information("AddUsbCopyServices");
 

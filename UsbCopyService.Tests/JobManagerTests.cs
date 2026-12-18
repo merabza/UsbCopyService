@@ -14,11 +14,12 @@ public sealed class JobManagerTests : IDisposable
     private static readonly TimeSpan TestTimeout = TimeSpan.FromSeconds(30);
 
     private readonly JobTestEnvironment _environment = new();
-    private readonly RecordingLogger<JobManager> _logger = new();
 
     //Id of the first offered package (for tests with a running job)
     private readonly TaskCompletionSource<string> _firstPackageId =
         new(TaskCreationOptions.RunContinuationsAsynchronously);
+
+    private readonly RecordingLogger<JobManager> _logger = new();
 
     public void Dispose()
     {

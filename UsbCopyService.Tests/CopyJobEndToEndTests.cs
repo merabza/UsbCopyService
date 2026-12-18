@@ -107,7 +107,7 @@ public sealed class CopyJobEndToEndTests : IDisposable
         // Assert
         Assert.Null(error);
         Assert.Equal(UsbCopyHubEvents.ReceiveJobCompleted, method);
-        JobSummary? summary = JsonSerializer.Deserialize<JobSummary>(payload);
+        var summary = JsonSerializer.Deserialize<JobSummary>(payload);
         Assert.NotNull(summary);
         Assert.Equal(expected.Count, summary.FilesTotal);
         Assert.Equal(1, summary.FilesSkipped);
@@ -118,8 +118,7 @@ public sealed class CopyJobEndToEndTests : IDisposable
         Assert.True(firstArchiveCleanedAndSaved);
         Assert.True(wholeFileCleaned);
         Assert.True(bigFileKeptBetweenParts);
-        Assert.All(client.AckedManifests,
-            manifest => Assert.Matches("^[0-9a-f]{32}$", manifest.PackageId));
+        Assert.All(client.AckedManifests, manifest => Assert.Matches("^[0-9a-f]{32}$", manifest.PackageId));
         Assert.Contains($"Job {jobId} for project Test started", client.ProgressMessages);
         Assert.Contains(client.ProgressMessages,
             message => message.StartsWith("Selected 8 files", StringComparison.Ordinal));
@@ -258,8 +257,8 @@ public sealed class CopyJobEndToEndTests : IDisposable
         // Act: downloading the locked file fails and the job ends with an error
         string? jobId;
         (string Method, string Payload) failure;
-        using (new FileStream(Path.Combine(_environment.SourceDir, "z", "locked.bin"), FileMode.Open,
-                   FileAccess.Read, FileShare.None))
+        using (new FileStream(Path.Combine(_environment.SourceDir, "z", "locked.bin"), FileMode.Open, FileAccess.Read,
+                   FileShare.None))
         {
             var jobManager = new JobManager(_logger, hubContext, settings);
             (jobId, _) = jobManager.StartJob(client.ConnectionId, "Test", []);
@@ -390,8 +389,7 @@ public sealed class CopyJobEndToEndTests : IDisposable
         // Arrange: delivered are an archive, a whole file and the first part of the big file;
         //left are the last part of the big file and a second archive
         string jobId = Guid.NewGuid().ToString("N");
-        string jobDir = _environment.SaveTransferringState(jobId, 3,
-        [
+        string jobDir = _environment.SaveTransferringState(jobId, 3, [
             JobTestEnvironment.ArchivePackage("a.txt", 40),
             JobTestEnvironment.WholeFilePackage("whole.bin", 100),
             JobTestEnvironment.FilePartPackage("big.bin", 300, 0, 2, 0, 200),
@@ -415,8 +413,7 @@ public sealed class CopyJobEndToEndTests : IDisposable
             if (manifest.PackageIndex == 3)
             {
                 //Files of delivered packages are gone; the big file stays until its last part is acknowledged
-                deliveredFilesCleanedUp = !File.Exists(Path.Combine(srcDir, "a.txt")) &&
-                                          !File.Exists(deliveredZip) &&
+                deliveredFilesCleanedUp = !File.Exists(Path.Combine(srcDir, "a.txt")) && !File.Exists(deliveredZip) &&
                                           !File.Exists(Path.Combine(srcDir, "whole.bin")) &&
                                           File.Exists(Path.Combine(srcDir, "big.bin"));
             }
@@ -434,8 +431,7 @@ public sealed class CopyJobEndToEndTests : IDisposable
         Assert.True(deliveredFilesCleanedUp);
         Assert.Equal(5, JsonSerializer.Deserialize<JobSummary>(payload)?.PackagesTotal);
         Assert.True(_logger.Contains(LogLevel.Information, "restored from disk at package 3/5"));
-        Assert.Equal(lastArchiveFile,
-            await File.ReadAllBytesAsync(Path.Combine(_environment.DestinationDir, "c.txt")));
+        Assert.Equal(lastArchiveFile, await File.ReadAllBytesAsync(Path.Combine(_environment.DestinationDir, "c.txt")));
         Assert.False(Directory.Exists(jobDir));
     }
 
@@ -444,8 +440,7 @@ public sealed class CopyJobEndToEndTests : IDisposable
     {
         // Arrange
         string jobId = Guid.NewGuid().ToString("N");
-        string jobDir = _environment.SaveTransferringState(jobId, 2,
-        [
+        string jobDir = _environment.SaveTransferringState(jobId, 2, [
             JobTestEnvironment.FilePartPackage("big.bin", 300, 0, 2, 0, 200),
             JobTestEnvironment.FilePartPackage("big.bin", 300, 1, 2, 200, 100),
             JobTestEnvironment.ArchivePackage("c.txt", 50)
@@ -474,8 +469,7 @@ public sealed class CopyJobEndToEndTests : IDisposable
     {
         // Arrange
         string jobId = Guid.NewGuid().ToString("N");
-        string jobDir = _environment.SaveTransferringState(jobId, 0,
-        [
+        string jobDir = _environment.SaveTransferringState(jobId, 0, [
             JobTestEnvironment.FilePartPackage("big.bin", 300, 0, 2, 0, 200),
             JobTestEnvironment.FilePartPackage("big.bin", 300, 1, 2, 200, 100),
             JobTestEnvironment.ArchivePackage("c.txt", 50)
@@ -515,8 +509,7 @@ public sealed class CopyJobEndToEndTests : IDisposable
     {
         // Arrange: files are readable but cannot be deleted while the test holds them open
         string jobId = Guid.NewGuid().ToString("N");
-        string jobDir = _environment.SaveTransferringState(jobId, 2,
-        [
+        string jobDir = _environment.SaveTransferringState(jobId, 2, [
             JobTestEnvironment.FilePartPackage("big.bin", 300, 0, 2, 0, 200),
             JobTestEnvironment.FilePartPackage("big.bin", 300, 1, 2, 200, 100),
             JobTestEnvironment.ArchivePackage("c.txt", 50)
@@ -537,9 +530,10 @@ public sealed class CopyJobEndToEndTests : IDisposable
 
         // Assert
         Assert.Equal(UsbCopyHubEvents.ReceiveJobCompleted, result.Method);
-        Assert.Equal(2, _logger.Entries.Count(entry =>
-            entry.Level == LogLevel.Warning &&
-            entry.Message.Contains("Cannot cleanup delivered package files", StringComparison.Ordinal)));
+        Assert.Equal(2,
+            _logger.Entries.Count(entry =>
+                entry.Level == LogLevel.Warning && entry.Message.Contains("Cannot cleanup delivered package files",
+                    StringComparison.Ordinal)));
         Assert.True(_logger.Contains(LogLevel.Warning, "Cannot cleanup work directory"));
     }
 
@@ -599,8 +593,7 @@ public sealed class CopyJobEndToEndTests : IDisposable
     {
         // Arrange
         string jobId = Guid.NewGuid().ToString("N");
-        string jobDir = _environment.SaveTransferringState(jobId, 0,
-        [
+        string jobDir = _environment.SaveTransferringState(jobId, 0, [
             new PlannedPackageState
             {
                 PackageType = (EPackageType)99, Files = [JobTestEnvironment.RootFileState("a.bin", 10)]

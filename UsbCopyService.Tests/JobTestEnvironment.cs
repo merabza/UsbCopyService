@@ -68,8 +68,7 @@ public sealed class JobTestEnvironment : IDisposable
     //Creates a file in the source; files that must reach the destination are added to selected
     public void AddSourceFile(Dictionary<string, byte[]>? selected, string wirePath, int length)
     {
-        byte[] content = WriteFile(Path.Combine(SourceDir, wirePath.Replace('/', Path.DirectorySeparatorChar)),
-            length);
+        byte[] content = WriteFile(Path.Combine(SourceDir, wirePath.Replace('/', Path.DirectorySeparatorChar)), length);
         selected?.Add(wirePath, content);
     }
 
@@ -95,7 +94,10 @@ public sealed class JobTestEnvironment : IDisposable
 
     public static PlannedPackageState ArchivePackage(string fileName, long length)
     {
-        return new PlannedPackageState { PackageType = EPackageType.Archive, Files = [RootFileState(fileName, length)] };
+        return new PlannedPackageState
+        {
+            PackageType = EPackageType.Archive, Files = [RootFileState(fileName, length)]
+        };
     }
 
     public static PlannedPackageState WholeFilePackage(string fileName, long length)
@@ -126,16 +128,17 @@ public sealed class JobTestEnvironment : IDisposable
         string jobDir = Directory.CreateDirectory(GetJobDir(jobId)).FullName;
         Directory.CreateDirectory(Path.Combine(jobDir, "src"));
         Directory.CreateDirectory(Path.Combine(jobDir, "out"));
-        JobStateStore.Save(jobDir, new JobState
-        {
-            JobId = jobId,
-            ProjectName = "Test",
-            Phase = EJobPhase.Transferring,
-            NextPackageIndex = nextPackageIndex,
-            PackagesTotal = plan?.Count ?? 0,
-            CreatedAtUtc = DateTime.UtcNow,
-            Plan = plan
-        });
+        JobStateStore.Save(jobDir,
+            new JobState
+            {
+                JobId = jobId,
+                ProjectName = "Test",
+                Phase = EJobPhase.Transferring,
+                NextPackageIndex = nextPackageIndex,
+                PackagesTotal = plan?.Count ?? 0,
+                CreatedAtUtc = DateTime.UtcNow,
+                Plan = plan
+            });
         return jobDir;
     }
 
@@ -143,8 +146,8 @@ public sealed class JobTestEnvironment : IDisposable
     {
         string[] actualFiles =
         [
-            .. Directory.EnumerateFiles(DestinationDir, "*", SearchOption.AllDirectories)
-                .Select(path => Path.GetRelativePath(DestinationDir, path).Replace(Path.DirectorySeparatorChar, '/'))
+            .. Directory.EnumerateFiles(DestinationDir, "*", SearchOption.AllDirectories).Select(path =>
+                    Path.GetRelativePath(DestinationDir, path).Replace(Path.DirectorySeparatorChar, '/'))
                 .Order(StringComparer.Ordinal)
         ];
         Assert.Equal(expected.Keys.Order(StringComparer.Ordinal), actualFiles);

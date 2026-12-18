@@ -146,8 +146,6 @@ public sealed class StagingProgress
             $"Downloaded {Volatile.Read(ref _filesDownloaded)} files ({ProgressFormat.Bytes(bytesDownloaded)}) " +
             $"in {ProgressFormat.Duration(elapsed)} ({ProgressFormat.Speed(bytesDownloaded, elapsed)})";
 
-        return filesAlreadyStaged == 0
-            ? summary
-            : summary + $"; {filesAlreadyStaged} files were already downloaded";
+        return filesAlreadyStaged == 0 ? summary : summary + $"; {filesAlreadyStaged} files were already downloaded";
     }
 }

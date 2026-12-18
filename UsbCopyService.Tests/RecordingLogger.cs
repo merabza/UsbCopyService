@@ -28,7 +28,6 @@ public sealed class RecordingLogger<T> : ILogger<T>
 
     public bool Contains(LogLevel level, string fragment)
     {
-        return Entries.Any(entry =>
-            entry.Level == level && entry.Message.Contains(fragment, StringComparison.Ordinal));
+        return Entries.Any(entry => entry.Level == level && entry.Message.Contains(fragment, StringComparison.Ordinal));
     }
 }

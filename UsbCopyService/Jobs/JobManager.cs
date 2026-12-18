@@ -100,7 +100,8 @@ public sealed class JobManager
             {
                 return new ResumeJobResult
                 {
-                    Status = EResumeJobStatus.Busy, ErrorMessage = "Another job is already running on this connection"
+                    Status = EResumeJobStatus.Busy,
+                    ErrorMessage = "Another job is already running on this connection"
                 };
             }
 
@@ -113,8 +114,7 @@ public sealed class JobManager
             {
                 return new ResumeJobResult
                 {
-                    Status = EResumeJobStatus.Busy,
-                    ErrorMessage = "Job is still attached to a previous connection"
+                    Status = EResumeJobStatus.Busy, ErrorMessage = "Job is still attached to a previous connection"
                 };
             }
 
@@ -123,8 +123,8 @@ public sealed class JobManager
             {
                 _logger.LogInformation("Job {JobId} reattached to connection {ConnectionId}", jobId, connectionId);
             }
-            return new ResumeJobResult { Status = EResumeJobStatus.Attached };
 
+            return new ResumeJobResult { Status = EResumeJobStatus.Attached };
         }
     }
 
@@ -184,6 +184,7 @@ public sealed class JobManager
                 "Job {JobId} resumed from disk by connection {ConnectionId} (phase {Phase}, package {NextPackageIndex}/{PackagesTotal})",
                 jobId, connectionId, state.Phase, state.NextPackageIndex, state.PackagesTotal);
         }
+
         return new ResumeJobResult { Status = EResumeJobStatus.Attached };
     }
 

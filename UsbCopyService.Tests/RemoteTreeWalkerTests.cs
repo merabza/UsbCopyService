@@ -1,5 +1,4 @@
 using System;
-using System.Collections.Generic;
 using System.IO;
 using System.Linq;
 using System.Threading.Tasks;
@@ -12,8 +11,7 @@ public sealed class RemoteTreeWalkerTests
     private static RemoteTreeWalker CreateWalker(FakeFileManager fileManager, string[] excludes,
         params string[] existingFiles)
     {
-        return new RemoteTreeWalker(fileManager, excludes,
-            new HashSet<string>(existingFiles, StringComparer.OrdinalIgnoreCase),
+        return new RemoteTreeWalker(fileManager, excludes, [with(StringComparer.OrdinalIgnoreCase), .. existingFiles],
             new StagingProgress((_, _) => Task.CompletedTask));
     }
 
@@ -22,13 +20,13 @@ public sealed class RemoteTreeWalkerTests
     {
         // Arrange
         var fileManager = new FakeFileManager();
-        fileManager.AddFile("a.txt", 10);
+        fileManager.AddFile("a.txt");
         fileManager.AddFile("sub/b.txt", 20);
         fileManager.AddFile("sub/existing.txt", 30);
         var progress = new StagingProgress((_, _) => Task.CompletedTask);
         string[] existingFiles = ["sub/existing.txt"];
-        var walker = new RemoteTreeWalker(fileManager, [],
-            new HashSet<string>(existingFiles, StringComparer.OrdinalIgnoreCase), progress);
+        var walker = new RemoteTreeWalker(fileManager, [], [with(StringComparer.OrdinalIgnoreCase), .. existingFiles],
+            progress);
 
         // Act
         await walker.CollectAsync((_, _) => ValueTask.CompletedTask);

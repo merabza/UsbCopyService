@@ -17,7 +17,7 @@ namespace UsbCopyService.Tests;
 //verifies size and SHA256, restores the files into the destination folder and acknowledges, like UsbCopyConsole
 public sealed class FakeUsbCopyClient
 {
-    private readonly HashSet<string> _ackedPackages = new(StringComparer.Ordinal);
+    private readonly HashSet<string> _ackedPackages = [with(StringComparer.Ordinal)];
     private readonly string _destinationDir;
 
     private readonly Channel<(string ConnectionId, string Method, string Payload)> _messages =

@@ -1,5 +1,6 @@
 using System;
 using System.IO;
+using Serilog;
 using UsbCopyService.Settings;
 
 namespace UsbCopyService.Jobs;
@@ -8,7 +9,7 @@ namespace UsbCopyService.Jobs;
 //ვალიდური და ვადაგაუსვლელი state.json-ის მქონე საქაღალდეები რჩება — მათი აღდგენა ResumeJob-ით არის შესაძლებელი
 public static class WorkPathPreparer
 {
-    public static void Prepare(UsbCopySettings settings, Serilog.ILogger logger)
+    public static void Prepare(UsbCopySettings settings, ILogger logger)
     {
         if (!settings.CleanWorkPathOnStart)
         {

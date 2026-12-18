@@ -4,6 +4,7 @@ using System.Threading.Tasks;
 using Microsoft.AspNetCore.Builder;
 using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.Routing;
+using Serilog;
 using UsbCopyService.Hubs;
 using UsbCopyService.Jobs;
 using UsbCopyServiceShared.Contracts.V1.Routes;
@@ -14,7 +15,7 @@ public static class UsbCopyEndpoints
 {
     private const int CopyBufferSize = 81920;
 
-    public static bool UseUsbCopyApiEndpoints(this IEndpointRouteBuilder endpoints, Serilog.ILogger? debugLogger)
+    public static bool UseUsbCopyApiEndpoints(this IEndpointRouteBuilder endpoints, ILogger? debugLogger)
     {
         debugLogger?.Information("UseUsbCopyApiEndpoints");
 

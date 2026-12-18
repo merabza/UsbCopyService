@@ -41,7 +41,7 @@ public sealed class StagingPipeline
         using var pipelineCts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
         CancellationToken pipelineToken = pipelineCts.Token;
 
-        Channel<RemoteFileEntry> channel = Channel.CreateUnbounded<RemoteFileEntry>(new UnboundedChannelOptions
+        var channel = Channel.CreateUnbounded<RemoteFileEntry>(new UnboundedChannelOptions
         {
             SingleWriter = true, SingleReader = _maxParallelDownloads == 1
         });

@@ -51,7 +51,8 @@ public sealed class CopyJob : IDisposable
     //ახალი სამუშაოს კონსტრუქტორი
     public CopyJob(ILogger logger, IHubContext<UsbCopyHub> hubContext, UsbCopySettings settings, string connectionId,
         string projectName, FileStorageData fileStorageData, ExcludeSet? excludeSet, string[] existingFiles) : this(
-        logger, hubContext, settings, connectionId, new JobState
+        logger, hubContext, settings, connectionId,
+        new JobState
         {
             JobId = Guid.NewGuid().ToString("N"),
             ProjectName = projectName,
@@ -99,6 +100,9 @@ public sealed class CopyJob : IDisposable
 
     //სამუშაო დასრულებულია და მისი ხელახლა მიბმა აღარ შეიძლება
     public bool IsFinished => _isFinished;
+
+    //დისკის რეზერვი: ერთდროულად ორი არქივი შეიძლება არსებობდეს — მიწოდებული და წინასწარ მომზადებული
+    private long StagingReserveBytes => _settings.ArchiveVolumeMaxSizeBytes * 2;
 
     public void Dispose()
     {
@@ -265,6 +269,7 @@ public sealed class CopyJob : IDisposable
                 _logger.LogInformation(e, "Job {JobId} abandoned: client did not reconnect within {TtlMinutes} minutes",
                     JobId, _settings.DetachedJobTtlMinutes);
             }
+
             CleanupWorkDir();
             await TrySendFailed("Job was abandoned: client did not reconnect in time");
         }
@@ -292,9 +297,8 @@ public sealed class CopyJob : IDisposable
         FileManager fileManager = CreateSourceFileManager();
         var progress = new StagingProgress(SendProgress);
         var walker = new RemoteTreeWalker(fileManager, GetExcludes(fileManager),
-            new HashSet<string>(_state.ExistingFiles, StringComparer.OrdinalIgnoreCase), progress);
-        var pipeline = new StagingPipeline(walker,
-            (entry, token) => DownloadEntry(fileManager, entry, progress, token),
+            [with(StringComparer.OrdinalIgnoreCase), .. _state.ExistingFiles], progress);
+        var pipeline = new StagingPipeline(walker, (entry, token) => DownloadEntry(fileManager, entry, progress, token),
             (walkResult, token) => OnWalkCompleted(walkResult, progress, token), _settings.MaxParallelDownloads);
 
         // ReSharper disable once using
@@ -356,9 +360,10 @@ public sealed class CopyJob : IDisposable
 
         if (_logger.IsEnabled(LogLevel.Information))
         {
-            _logger.LogInformation("Job {JobId} restored from disk at package {NextPackageIndex}/{PackagesTotal}", JobId,
-                _state.NextPackageIndex, _state.PackagesTotal);
+            _logger.LogInformation("Job {JobId} restored from disk at package {NextPackageIndex}/{PackagesTotal}",
+                JobId, _state.NextPackageIndex, _state.PackagesTotal);
         }
+
         return plan;
     }
 
@@ -451,8 +456,7 @@ public sealed class CopyJob : IDisposable
             $"Selected {_state.FilesTotal} files ({_state.BytesOriginal} bytes), skipped {_state.FilesSkipped} existing; scan took {scanDuration}",
             cancellationToken);
 
-        EnsureFreeSpace(walkResult.Files.Where(f => !IsAlreadyStaged(f)).Sum(f => f.FileLength) +
-                        StagingReserveBytes);
+        EnsureFreeSpace(walkResult.Files.Where(f => !IsAlreadyStaged(f)).Sum(f => f.FileLength) + StagingReserveBytes);
     }
 
     //ერთი ფაილის ჩამოტვირთვა staging-ში; ერთდროულად რამდენიმე ჩამომტვირთავი იძახებს.
@@ -510,9 +514,6 @@ public sealed class CopyJob : IDisposable
 
         return Task.CompletedTask;
     }
-
-    //დისკის რეზერვი: ერთდროულად ორი არქივი შეიძლება არსებობდეს — მიწოდებული და წინასწარ მომზადებული
-    private long StagingReserveBytes => _settings.ArchiveVolumeMaxSizeBytes * 2;
 
     private void EnsureFreeSpace(long neededBytes)
     {

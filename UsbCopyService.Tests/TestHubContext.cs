@@ -20,8 +20,7 @@ public static class TestHubContext
                 .Setup(proxy => proxy.SendCoreAsync(It.IsAny<string>(), It.IsAny<object?[]>(),
                     It.IsAny<CancellationToken>()))
                 .Callback((string method, object?[] args, CancellationToken _) =>
-                    onSend(connectionId, method, (string)args[0]!))
-                .Returns(Task.CompletedTask);
+                    onSend(connectionId, method, (string)args[0]!)).Returns(Task.CompletedTask);
             return clientProxy.Object;
         });
 

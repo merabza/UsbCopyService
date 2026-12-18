@@ -39,7 +39,6 @@ try
         .AddUsbCopyServices(debugLogger, builder.Configuration);
     // @formatter:on
 
-
     // ReSharper disable once using
     await using WebApplication app = builder.Build();
     app.UseSwaggerServices(debugLogger);
