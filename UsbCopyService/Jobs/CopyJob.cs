@@ -254,6 +254,9 @@ public sealed class CopyJob : IDisposable
             //ჯერ მდგომარეობა და სამუშაო საქაღალდე იშლება, მერე იგზავნება დასრულების შეტყობინება:
             //თუ შუაში მოვკვდით, კლიენტი ResumeJob-ზე NotFound-ს მიიღებს და ახალი (ცარიელი) სამუშაოთი დაასრულებს
             CleanupWorkDir();
+
+            //კლიენტი პროგრესის შეტყობინებებს პირდაპირ ბეჭდავს, ამიტომ გაფრთხილება შეჯამების წინ გამოჩნდება
+            await SendFailedFilesWarning(CancellationToken.None);
             await SafeSendToClient(CurrentConnectionId, UsbCopyHubEvents.ReceiveJobCompleted,
                 JsonSerializer.Serialize(summary), CancellationToken.None);
             if (_logger.IsEnabled(LogLevel.Information))
@@ -299,15 +302,17 @@ public sealed class CopyJob : IDisposable
         var walker = new RemoteTreeWalker(fileManager, GetExcludes(fileManager),
             [with(StringComparer.OrdinalIgnoreCase), .. _state.ExistingFiles], progress);
         var pipeline = new StagingPipeline(walker, (entry, token) => DownloadEntry(fileManager, entry, progress, token),
-            (walkResult, token) => OnWalkCompleted(walkResult, progress, token), _settings.MaxParallelDownloads);
+            (walkResult, token) => OnWalkCompleted(walkResult, progress, token), _settings.MaxParallelDownloads,
+            _settings.DownloadRetryCount, _settings.DownloadRetryDelay);
 
         // ReSharper disable once using
         using var reporterCts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
         Task reporterTask = progress.RunReporterAsync(reporterCts.Token);
         WalkResult stagedWalkResult;
+        List<RemoteFileEntry> failedDownloads;
         try
         {
-            stagedWalkResult = await pipeline.RunAsync(cancellationToken);
+            (stagedWalkResult, failedDownloads) = await pipeline.RunAsync(cancellationToken);
         }
         finally
         {
@@ -322,7 +327,19 @@ public sealed class CopyJob : IDisposable
             _logger.LogInformation("Job {JobId} staging finished: {StagingSummary}", JobId, stagingSummary);
         }
 
-        List<PlannedPackage> plan = PackagePlanner.Plan(stagedWalkResult.Files, _settings.SmallFileMaxSizeBytes,
+        //ვერჩამოტვირთული ფაილები გეგმაში არ ხვდება: დანარჩენი ფაილები კლიენტს მაინც მიეწოდება
+        List<RemoteFileEntry> stagedFiles = [.. stagedWalkResult.Files.Except(failedDownloads)];
+        _state.FilesTotal = stagedFiles.Count;
+        _state.BytesOriginal = stagedFiles.Sum(f => f.FileLength);
+        _state.FailedFiles =
+        [
+            .. stagedWalkResult.ConflictingFiles,
+            .. failedDownloads.Select(f => new FailedFile(f.WirePath,
+                $"cannot download from the source ({_settings.DownloadRetryCount + 1} attempts)"))
+        ];
+        await SendFailedFilesWarning(cancellationToken);
+
+        List<PlannedPackage> plan = PackagePlanner.Plan(stagedFiles, _settings.SmallFileMaxSizeBytes,
             _settings.ArchiveVolumeMaxSizeBytes, _settings.PartMaxSizeBytes);
 
         _state.Plan = [.. plan.Select(PlannedPackageState.From)];
@@ -460,8 +477,10 @@ public sealed class CopyJob : IDisposable
     }
 
     //ერთი ფაილის ჩამოტვირთვა staging-ში; ერთდროულად რამდენიმე ჩამომტვირთავი იძახებს.
-    //აღდგენისას უკვე ჩამოტვირთული (ზომით დამთხვეული) ფაილი ხელახლა აღარ მოგვაქვს
-    private Task DownloadEntry(FileManager fileManager, RemoteFileEntry entry, StagingProgress progress,
+    //აღდგენისას უკვე ჩამოტვირთული (ზომით დამთხვეული) ფაილი ხელახლა აღარ მოგვაქვს.
+    //false ნიშნავს, რომ ეს ფაილი ვერ ჩამოიტვირთა — სამუშაო გრძელდება და ფაილი მოგვიანებით კიდევ იცდება;
+    //გამონაკლისი (მაგ. დისკზე ადგილი არ არის) მთელ სამუშაოს აჩერებს
+    private Task<bool> DownloadEntry(FileManager fileManager, RemoteFileEntry entry, StagingProgress progress,
         CancellationToken cancellationToken)
     {
         cancellationToken.ThrowIfCancellationRequested();
@@ -469,7 +488,7 @@ public sealed class CopyJob : IDisposable
         if (IsAlreadyStaged(entry))
         {
             progress.FileAlreadyStaged(entry.FileLength);
-            return Task.CompletedTask;
+            return Task.FromResult(true);
         }
 
         long bytesInFlight = progress.DownloadStarted(entry.FileLength);
@@ -479,6 +498,25 @@ public sealed class CopyJob : IDisposable
             //ითვლება ყველა მიმდინარე ჩამოტვირთვის სრული ზომა — მათი ნაწილი უკვე დისკზეა, ამიტომ შემოწმება ფრთხილია
             EnsureFreeSpace(bytesInFlight + StagingReserveBytes);
 
+            downloaded = TryDownload(fileManager, entry);
+        }
+        finally
+        {
+            progress.DownloadFinished(entry.FileLength, downloaded);
+        }
+
+        if (!downloaded)
+        {
+            _logger.LogWarning("Job {JobId} cannot download file {WirePath}", JobId, entry.WirePath);
+        }
+
+        return Task.FromResult(downloaded);
+    }
+
+    private bool TryDownload(FileManager fileManager, RemoteFileEntry entry)
+    {
+        try
+        {
             string localFullPath = GetLocalFullPath(entry);
             string? localDir = Path.GetDirectoryName(localFullPath);
             if (!string.IsNullOrEmpty(localDir))
@@ -498,21 +536,15 @@ public sealed class CopyJob : IDisposable
             DeleteStaleDownloadTemp(entry, isDiskSource);
 
             //DiskFileManager afterRootPath-ს არ ითვალისწინებს, ამიტომ მას სრული ფარდობითი გზა გადაეცემა
-            downloaded = isDiskSource
+            return isDiskSource
                 ? fileManager.DownloadFile(GetNativeRelativePath(fileManager, entry), DownloadTempExtension)
                 : fileManager.DownloadFile(entry.FileName, DownloadTempExtension, entry.AfterRootPath);
         }
-        finally
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException)
         {
-            progress.DownloadFinished(entry.FileLength, downloaded);
+            _logger.LogWarning(e, "Job {JobId} download of {WirePath} failed", JobId, entry.WirePath);
+            return false;
         }
-
-        if (!downloaded)
-        {
-            throw new UsbCopyJobException($"Cannot download file {entry.WirePath}");
-        }
-
-        return Task.CompletedTask;
     }
 
     private void EnsureFreeSpace(long neededBytes)
@@ -879,6 +911,20 @@ public sealed class CopyJob : IDisposable
         {
             _logger.LogWarning(e, "Cannot cleanup delivered package files for job {JobId}", JobId);
         }
+    }
+
+    //ვერდაკოპირებული ფაილების სია კლიენტისთვის; იგზავნება staging-ის ბოლოს და კიდევ ერთხელ სამუშაოს დასრულებისას
+    private async Task SendFailedFilesWarning(CancellationToken cancellationToken)
+    {
+        if (_state.FailedFiles.Count == 0)
+        {
+            return;
+        }
+
+        string message = $"WARNING: {_state.FailedFiles.Count} file(s) could not be copied:" + string.Concat(
+            _state.FailedFiles.Select(f => $"{Environment.NewLine}  {f.WirePath}: {f.Reason}"));
+        _logger.LogWarning("Job {JobId}: {FailedFilesMessage}", JobId, message);
+        await SendProgress(message, cancellationToken);
     }
 
     private Task SendProgress(string message, CancellationToken cancellationToken)

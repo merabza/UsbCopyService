@@ -181,7 +181,7 @@ public sealed class CopyJobEndToEndTests : IDisposable
     }
 
     [Fact]
-    public async Task Job_LockedStaleDownloadTemp_LogsWarningAndFails()
+    public async Task Job_LockedStaleDownloadTemp_LogsWarningAndReportsFileAsFailed()
     {
         // Arrange
         _environment.AddSourceFile(null, "a.txt", KiloByte);
@@ -199,9 +199,13 @@ public sealed class CopyJobEndToEndTests : IDisposable
         }
 
         // Assert
-        Assert.Equal(UsbCopyHubEvents.ReceiveJobFailed, result.Method);
-        Assert.Equal("Cannot download file a.txt", result.Payload);
+        Assert.Equal(UsbCopyHubEvents.ReceiveJobCompleted, result.Method);
+        Assert.Contains(client.ProgressMessages,
+            message => message.StartsWith("WARNING: 1 file(s) could not be copied:", StringComparison.Ordinal) &&
+                       message.Contains("a.txt: cannot download from the source (3 attempts)",
+                           StringComparison.Ordinal));
         Assert.True(_logger.Contains(LogLevel.Warning, "Cannot delete stale download temp for a.txt"));
+        Assert.Empty(client.AckedManifests);
     }
 
     [Fact]
@@ -242,44 +246,131 @@ public sealed class CopyJobEndToEndTests : IDisposable
     }
 
     [Fact]
-    public async Task Job_DownloadFailure_IsResumableAfterRestartAndSkipsStagedFiles()
+    public async Task Job_FileFailingOnEveryAttempt_IsSkippedAndReportedWhileOthersAreDelivered()
     {
         // Arrange
         Dictionary<string, byte[]> expected = new(StringComparer.Ordinal);
         _environment.AddSourceFile(expected, "a.txt", 10 * KiloByte);
         _environment.AddSourceFile(expected, "b.txt", 10 * KiloByte);
-        _environment.AddSourceFile(expected, "c.txt", 10 * KiloByte);
-        _environment.AddSourceFile(expected, "z/locked.bin", 10 * KiloByte);
+        _environment.AddSourceFile(null, "z/locked.bin", 10 * KiloByte);
         var client = new FakeUsbCopyClient(_environment.DestinationDir);
-        IHubContext<UsbCopyHub> hubContext = TestHubContext.Create(client.OnServerMessage);
-        UsbCopySettings settings = _environment.CreateSettings();
+        JobManager jobManager = CreateJobManager(_environment.CreateSettings(), client);
 
-        // Act: downloading the locked file fails and the job ends with an error
+        // Act: the locked file cannot be downloaded on any attempt
         string? jobId;
-        (string Method, string Payload) failure;
+        (string Method, string Payload) result;
         using (new FileStream(Path.Combine(_environment.SourceDir, "z", "locked.bin"), FileMode.Open, FileAccess.Read,
                    FileShare.None))
         {
-            var jobManager = new JobManager(_logger, hubContext, settings);
             (jobId, _) = jobManager.StartJob(client.ConnectionId, "Test", []);
-            failure = await client.RunUntilJobEndsAsync(jobManager, CancellationToken.None).WaitAsync(TestTimeout);
+            result = await client.RunUntilJobEndsAsync(jobManager, CancellationToken.None).WaitAsync(TestTimeout);
         }
 
-        //Service "restart": a new registry restores the job from disk and continues staging
-        var restartedJobManager = new JobManager(_logger, hubContext, settings);
-        client.ConnectionId = "connection2";
-        ResumeJobResult resumeResult = restartedJobManager.ResumeJob(client.ConnectionId, jobId!);
-        (string resumedMethod, _) = await client.RunUntilJobEndsAsync(restartedJobManager, CancellationToken.None)
-            .WaitAsync(TestTimeout);
+        // Assert
+        Assert.Equal(UsbCopyHubEvents.ReceiveJobCompleted, result.Method);
+        var summary = JsonSerializer.Deserialize<JobSummary>(result.Payload);
+        Assert.NotNull(summary);
+        Assert.Equal(2, summary.FilesTotal);
+        Assert.Equal(20L * KiloByte, summary.BytesOriginal);
+        //The warning is sent when staging ends and once more right before the job completes
+        Assert.Equal(2,
+            client.ProgressMessages.Count(message =>
+                message.StartsWith("WARNING: 1 file(s) could not be copied:", StringComparison.Ordinal) &&
+                message.Contains("z/locked.bin: cannot download from the source (3 attempts)",
+                    StringComparison.Ordinal)));
+        Assert.True(_logger.Contains(LogLevel.Warning, "cannot download file z/locked.bin"));
+        _environment.AssertDestinationMatches(expected);
+        Assert.False(Directory.Exists(_environment.GetJobDir(jobId!)));
+    }
+
+    [Fact]
+    public async Task Job_FileFailingOnce_IsDownloadedByRetry()
+    {
+        // Arrange
+        Dictionary<string, byte[]> expected = new(StringComparer.Ordinal);
+        _environment.AddSourceFile(expected, "a.txt", 10 * KiloByte);
+        _environment.AddSourceFile(expected, "z/locked.bin", 10 * KiloByte);
+        var client = new FakeUsbCopyClient(_environment.DestinationDir);
+        UsbCopySettings settings = _environment.CreateSettings();
+        settings.DownloadRetryCount = 1;
+        settings.DownloadRetryDelaySeconds = 1;
+        JobManager jobManager = CreateJobManager(settings, client);
+
+        // Act: the file is released after its first attempt has failed, before the retry
+        // ReSharper disable once using
+        var lockStream = new FileStream(Path.Combine(_environment.SourceDir, "z", "locked.bin"), FileMode.Open,
+            FileAccess.Read, FileShare.None);
+        try
+        {
+            jobManager.StartJob(client.ConnectionId, "Test", []);
+            Task<(string Method, string Payload)> runTask =
+                client.RunUntilJobEndsAsync(jobManager, CancellationToken.None);
+            Assert.True(await JobTestEnvironment.WaitUntil(() =>
+                _logger.Contains(LogLevel.Warning, "cannot download file z/locked.bin")));
+            await lockStream.DisposeAsync();
+            (string method, _) = await runTask.WaitAsync(TestTimeout);
+
+            // Assert
+            Assert.Equal(UsbCopyHubEvents.ReceiveJobCompleted, method);
+            Assert.DoesNotContain(client.ProgressMessages,
+                message => message.StartsWith("WARNING", StringComparison.Ordinal));
+            _environment.AssertDestinationMatches(expected);
+        }
+        finally
+        {
+            await lockStream.DisposeAsync();
+        }
+    }
+
+    [Fact]
+    public async Task Job_ResumedInStagingPhase_SkipsAlreadyStagedFiles()
+    {
+        // Arrange: a service restart finds a job interrupted while staging, with one file already downloaded
+        Dictionary<string, byte[]> expected = new(StringComparer.Ordinal);
+        _environment.AddSourceFile(expected, "a.txt", 10 * KiloByte);
+        _environment.AddSourceFile(expected, "b.txt", 10 * KiloByte);
+        string jobId = Guid.NewGuid().ToString("N");
+        string jobDir = Directory.CreateDirectory(_environment.GetJobDir(jobId)).FullName;
+        JobStateStore.Save(jobDir,
+            new JobState
+            {
+                JobId = jobId, ProjectName = "Test", Phase = EJobPhase.Staging, CreatedAtUtc = DateTime.UtcNow
+            });
+        Directory.CreateDirectory(Path.Combine(jobDir, "src"));
+        File.Copy(Path.Combine(_environment.SourceDir, "a.txt"), Path.Combine(jobDir, "src", "a.txt"));
+        var client = new FakeUsbCopyClient(_environment.DestinationDir);
+
+        // Act
+        (string method, _) = await ResumeAndRun(jobId, client);
 
         // Assert
-        Assert.Equal(UsbCopyHubEvents.ReceiveJobFailed, failure.Method);
-        Assert.Contains("z/locked.bin", failure.Payload, StringComparison.Ordinal);
-        Assert.Equal(EResumeJobStatus.Attached, resumeResult.Status);
-        Assert.Equal(UsbCopyHubEvents.ReceiveJobCompleted, resumedMethod);
+        Assert.Equal(UsbCopyHubEvents.ReceiveJobCompleted, method);
         Assert.Contains(client.ProgressMessages,
-            message => message.EndsWith("3 files were already downloaded", StringComparison.Ordinal));
+            message => message.EndsWith("1 files were already downloaded", StringComparison.Ordinal));
         _environment.AssertDestinationMatches(expected);
+    }
+
+    [Fact]
+    public async Task Job_ResumedInTransferringPhase_StillReportsFilesThatFailedWhileStaging()
+    {
+        // Arrange: a transferring job restored from disk still reports the files that failed while staging
+        string jobId = Guid.NewGuid().ToString("N");
+        string jobDir = _environment.SaveTransferringState(jobId, 0, [JobTestEnvironment.ArchivePackage("c.txt", 50)]);
+        JobState state = JobStateStore.TryLoad(jobDir)!;
+        state.FailedFiles = [new FailedFile("X/Elite.zip", "its path differs only by letter case from X/ELITE.zip")];
+        JobStateStore.Save(jobDir, state);
+        JobTestEnvironment.WriteFile(Path.Combine(jobDir, "src", "c.txt"), 50);
+        var client = new FakeUsbCopyClient(_environment.DestinationDir);
+
+        // Act
+        (string method, _) = await ResumeAndRun(jobId, client);
+
+        // Assert
+        Assert.Equal(UsbCopyHubEvents.ReceiveJobCompleted, method);
+        string warning = Assert.Single(client.ProgressMessages,
+            message => message.StartsWith("WARNING", StringComparison.Ordinal));
+        Assert.Contains("X/Elite.zip: its path differs only by letter case from X/ELITE.zip", warning,
+            StringComparison.Ordinal);
     }
 
     [Fact]

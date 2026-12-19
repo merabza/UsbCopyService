@@ -34,6 +34,14 @@ public sealed class UsbCopySettings
     //დათვალიერებაც ცალკე კავშირს იყენებს, ამიტომ მნიშვნელობა FTP სერვერის კავშირების ლიმიტს უნდა ეტეოდეს
     public int MaxParallelDownloads { get; set; } = 3;
 
+    //რამდენი დამატებითი მცდელობა გაკეთდეს იმ ფაილებზე, რომელთა ჩამოტვირთვაც ვერ მოხერხდა (0 — არცერთი).
+    //მცდელობები ძირითადი ჩამოტვირთვის დასრულების შემდეგ კეთდება; ბოლომდე ვერჩამოტვირთული ფაილი გამოიტოვება
+    //და ამის შესახებ კლიენტს ეცნობება
+    public int DownloadRetryCount { get; set; } = 3;
+
+    //პაუზა (წამებში) ყოველი დამატებითი მცდელობის წინ
+    public int DownloadRetryDelaySeconds { get; set; } = 30;
+
     public Dictionary<string, FileStorageData> FileStorages { get; set; } = new();
 
     public Dictionary<string, ExcludeSet> ExcludeSets { get; set; } = new();
@@ -44,4 +52,5 @@ public sealed class UsbCopySettings
     public long ArchiveVolumeMaxSizeBytes => ArchiveVolumeMaxSizeMb * 1024L * 1024L;
     public long PartMaxSizeBytes => PartMaxSizeMb * 1024L * 1024L;
     public TimeSpan DetachedJobTtl => TimeSpan.FromMinutes(DetachedJobTtlMinutes);
+    public TimeSpan DownloadRetryDelay => TimeSpan.FromSeconds(DownloadRetryDelaySeconds);
 }

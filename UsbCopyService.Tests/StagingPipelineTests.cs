@@ -1,7 +1,9 @@
 using System;
 using System.Collections.Concurrent;
+using System.Collections.Generic;
 using System.Globalization;
 using System.IO;
+using System.Linq;
 using System.Threading;
 using System.Threading.Tasks;
 using UsbCopyService.Jobs;
@@ -49,11 +51,11 @@ public sealed class StagingPipelineTests
         var pipeline = new StagingPipeline(CreateWalker(fileManager), (entry, _) =>
         {
             downloaded.Enqueue(entry.WirePath);
-            return Task.CompletedTask;
-        }, NoWalkCompletedAction, 0);
+            return Task.FromResult(true);
+        }, NoWalkCompletedAction, 0, 0, TimeSpan.Zero);
 
         // Act
-        WalkResult result = await pipeline.RunAsync(CancellationToken.None).WaitAsync(TestTimeout);
+        (WalkResult result, _) = await pipeline.RunAsync(CancellationToken.None).WaitAsync(TestTimeout);
 
         // Assert
         Assert.Equal(2, result.Files.Count);
@@ -68,14 +70,14 @@ public sealed class StagingPipelineTests
         fileManager.AddFile("a.txt");
         fileManager.AddFile("sub/b.txt");
         WalkResult? completedWalk = null;
-        var pipeline = new StagingPipeline(CreateWalker(fileManager), (_, _) => Task.CompletedTask, (walkResult, _) =>
+        var pipeline = new StagingPipeline(CreateWalker(fileManager), (_, _) => Task.FromResult(true), (walkResult, _) =>
         {
             completedWalk = walkResult;
             return Task.CompletedTask;
-        }, 2);
+        }, 2, 0, TimeSpan.Zero);
 
         // Act
-        WalkResult result = await pipeline.RunAsync(CancellationToken.None).WaitAsync(TestTimeout);
+        (WalkResult result, _) = await pipeline.RunAsync(CancellationToken.None).WaitAsync(TestTimeout);
 
         // Assert
         Assert.Same(result, completedWalk);
@@ -96,11 +98,11 @@ public sealed class StagingPipelineTests
         {
             downloaded.Enqueue(entry.WirePath);
             firstDownloaded.TrySetResult();
-            return Task.CompletedTask;
-        }, NoWalkCompletedAction, 2);
+            return Task.FromResult(true);
+        }, NoWalkCompletedAction, 2, 0, TimeSpan.Zero);
 
         // Act
-        Task<WalkResult> runTask = pipeline.RunAsync(CancellationToken.None);
+        Task<(WalkResult WalkResult, List<RemoteFileEntry> FailedFiles)> runTask = pipeline.RunAsync(CancellationToken.None);
         await firstDownloaded.Task.WaitAsync(TestTimeout);
 
         // Assert: folder "later" is not read yet, but downloading has already started
@@ -108,7 +110,7 @@ public sealed class StagingPipelineTests
         Assert.Equal("first.txt", Assert.Single(downloaded));
 
         laterGate.SetResult();
-        WalkResult result = await runTask.WaitAsync(TestTimeout);
+        (WalkResult result, _) = await runTask.WaitAsync(TestTimeout);
         Assert.Equal(2, result.Files.Count);
         Assert.Contains("later/second.txt", downloaded);
     }
@@ -139,10 +141,11 @@ public sealed class StagingPipelineTests
             //The first wave waits until all downloaders run at the same time
             await limitReached.Task.WaitAsync(TestTimeout, token);
             Interlocked.Decrement(ref inFlight);
-        }, NoWalkCompletedAction, maxParallelDownloads);
+            return true;
+        }, NoWalkCompletedAction, maxParallelDownloads, 0, TimeSpan.Zero);
 
         // Act
-        WalkResult result = await pipeline.RunAsync(CancellationToken.None).WaitAsync(TestTimeout);
+        (WalkResult result, _) = await pipeline.RunAsync(CancellationToken.None).WaitAsync(TestTimeout);
 
         // Assert
         Assert.Equal(10, result.Files.Count);
@@ -150,7 +153,79 @@ public sealed class StagingPipelineTests
     }
 
     [Fact]
-    public async Task RunAsync_DownloadFailure_StopsScanningAndRethrowsOriginalError()
+    public async Task RunAsync_FailedDownload_DoesNotStopOthersAndIsRetriedAfterMainPass()
+    {
+        // Arrange
+        var fileManager = new FakeFileManager();
+        fileManager.AddFile("a.txt");
+        fileManager.AddFile("flaky.txt");
+        fileManager.AddFile("sub/b.txt");
+        var attempts = new ConcurrentQueue<string>();
+        var pipeline = new StagingPipeline(CreateWalker(fileManager), (entry, _) =>
+        {
+            attempts.Enqueue(entry.WirePath);
+            //flaky.txt fails twice and succeeds on the third attempt
+            return Task.FromResult(entry.WirePath != "flaky.txt" || attempts.Count(path => path == "flaky.txt") == 3);
+        }, NoWalkCompletedAction, 1, 3, TimeSpan.Zero);
+
+        // Act
+        (WalkResult result, List<RemoteFileEntry> failedFiles) =
+            await pipeline.RunAsync(CancellationToken.None).WaitAsync(TestTimeout);
+
+        // Assert: retries happen only after every file had its first attempt
+        Assert.Equal(3, result.Files.Count);
+        Assert.Empty(failedFiles);
+        string[] expectedAttempts = ["a.txt", "flaky.txt", "sub/b.txt", "flaky.txt", "flaky.txt"];
+        Assert.Equal(expectedAttempts, attempts);
+    }
+
+    [Fact]
+    public async Task RunAsync_DownloadFailingOnEveryAttempt_IsReturnedAsFailed()
+    {
+        // Arrange
+        var fileManager = new FakeFileManager();
+        fileManager.AddFile("a.txt");
+        fileManager.AddFile("broken.txt");
+        var attempts = new ConcurrentQueue<string>();
+        var pipeline = new StagingPipeline(CreateWalker(fileManager), (entry, _) =>
+        {
+            attempts.Enqueue(entry.WirePath);
+            return Task.FromResult(entry.WirePath != "broken.txt");
+        }, NoWalkCompletedAction, 2, 2, TimeSpan.Zero);
+
+        // Act
+        (WalkResult result, List<RemoteFileEntry> failedFiles) =
+            await pipeline.RunAsync(CancellationToken.None).WaitAsync(TestTimeout);
+
+        // Assert: one first attempt and two extra ones
+        Assert.Equal(2, result.Files.Count);
+        Assert.Equal("broken.txt", Assert.Single(failedFiles).WirePath);
+        Assert.Equal(3, attempts.Count(path => path == "broken.txt"));
+    }
+
+    [Fact]
+    public async Task RunAsync_ZeroRetryCount_ReturnsFailedDownloadWithoutRetrying()
+    {
+        // Arrange
+        var fileManager = new FakeFileManager();
+        fileManager.AddFile("broken.txt");
+        int attempts = 0;
+        var pipeline = new StagingPipeline(CreateWalker(fileManager), (_, _) =>
+        {
+            Interlocked.Increment(ref attempts);
+            return Task.FromResult(false);
+        }, NoWalkCompletedAction, 1, 0, TimeSpan.Zero);
+
+        // Act
+        (_, List<RemoteFileEntry> failedFiles) = await pipeline.RunAsync(CancellationToken.None).WaitAsync(TestTimeout);
+
+        // Assert
+        Assert.Single(failedFiles);
+        Assert.Equal(1, attempts);
+    }
+
+    [Fact]
+    public async Task RunAsync_DownloadException_StopsScanningAndRethrowsOriginalError()
     {
         // Arrange
         var fileManager = new FakeFileManager();
@@ -164,10 +239,10 @@ public sealed class StagingPipelineTests
         {
             pipelineToken.TrySetResult(token);
             throw new UsbCopyJobException("Cannot download file broken.txt");
-        }, NoWalkCompletedAction, 1);
+        }, NoWalkCompletedAction, 1, 0, TimeSpan.Zero);
 
         // Act: the walker is held on reading "later"; release it only after the pipeline has stopped
-        Task<WalkResult> runTask = pipeline.RunAsync(CancellationToken.None);
+        Task<(WalkResult WalkResult, List<RemoteFileEntry> FailedFiles)> runTask = pipeline.RunAsync(CancellationToken.None);
         CancellationToken token = await pipelineToken.Task.WaitAsync(TestTimeout);
         await WaitForCancellation(token);
         laterGate.SetResult();
@@ -186,8 +261,8 @@ public sealed class StagingPipelineTests
         fileManager.AddFile("a.txt");
         fileManager.AddFile("bad/b.txt");
         fileManager.FailFolder("bad", new IOException("421 Too many connections"));
-        var pipeline = new StagingPipeline(CreateWalker(fileManager), (_, _) => Task.CompletedTask,
-            NoWalkCompletedAction, 2);
+        var pipeline = new StagingPipeline(CreateWalker(fileManager), (_, _) => Task.FromResult(true),
+            NoWalkCompletedAction, 2, 0, TimeSpan.Zero);
 
         // Act
         var exception = await Assert.ThrowsAsync<UsbCopyJobException>(() =>
@@ -203,8 +278,8 @@ public sealed class StagingPipelineTests
         // Arrange
         var fileManager = new FakeFileManager();
         fileManager.AddFile("a.txt");
-        var pipeline = new StagingPipeline(CreateWalker(fileManager), (_, _) => Task.CompletedTask,
-            (_, _) => throw new UsbCopyJobException("Not enough free space"), 1);
+        var pipeline = new StagingPipeline(CreateWalker(fileManager), (_, _) => Task.FromResult(true),
+            (_, _) => throw new UsbCopyJobException("Not enough free space"), 1, 0, TimeSpan.Zero);
 
         // Act
         var exception = await Assert.ThrowsAsync<UsbCopyJobException>(() =>
@@ -226,7 +301,8 @@ public sealed class StagingPipelineTests
         {
             await jobCts.CancelAsync();
             token.ThrowIfCancellationRequested();
-        }, NoWalkCompletedAction, 1);
+            return true;
+        }, NoWalkCompletedAction, 1, 0, TimeSpan.Zero);
 
         // Act & Assert: cancelling the job (TTL) must surface as OperationCanceledException
         await Assert.ThrowsAnyAsync<OperationCanceledException>(() =>

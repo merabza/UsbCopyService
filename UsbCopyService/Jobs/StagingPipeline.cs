@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Concurrent;
 using System.Collections.Generic;
 using System.Runtime.ExceptionServices;
 using System.Threading;
@@ -9,14 +10,21 @@ namespace UsbCopyService.Jobs;
 
 //Staging ფაზის ნაკადი: წყაროს დათვალიერება და ფაილების ჩამოტვირთვა ერთდროულად მიმდინარეობს.
 //დამთვალიერებელი ყოველ შერჩეულ ფაილს მაშინვე რიგში აყენებს, ჩამომტვირთავები (maxParallelDownloads ცალი) კი რიგიდან იღებენ.
-//ნებისმიერი მონაწილის შეცდომა დანარჩენებს აჩერებს და გამომძახებელს თავდაპირველი შეცდომა უბრუნდება.
+//ცალკეული ფაილის ჩამოტვირთვის ჩავარდნა (downloadEntry აბრუნებს false-ს) ნაკადს არ აჩერებს: ასეთი ფაილები გროვდება
+//და ძირითადი გავლის შემდეგ კიდევ downloadRetryCount-ჯერ იცდება; ვერჩამოტვირთულები შედეგში ბრუნდება.
+//ნებისმიერი მონაწილის შეცდომა (გამონაკლისი) დანარჩენებს აჩერებს და გამომძახებელს თავდაპირველი შეცდომა უბრუნდება.
 //ეგზემპლარი ერთჯერადია
 public sealed class StagingPipeline
 {
-    private readonly Func<RemoteFileEntry, CancellationToken, Task> _downloadEntry;
+    private readonly Func<RemoteFileEntry, CancellationToken, Task<bool>> _downloadEntry;
+    private readonly int _downloadRetryCount;
+    private readonly TimeSpan _downloadRetryDelay;
 
     //რომელიმე მონაწილე ჩავარდა — დანარჩენები უნდა გაჩერდნენ
     private readonly TaskCompletionSource _failed = new(TaskCreationOptions.RunContinuationsAsynchronously);
+
+    //ფაილები, რომელთა ჩამოტვირთვაც ძირითად გავლაზე ვერ მოხერხდა
+    private readonly ConcurrentQueue<RemoteFileEntry> _failedEntries = new();
 
     private readonly int _maxParallelDownloads;
     private readonly Func<WalkResult, CancellationToken, Task> _onWalkCompleted;
@@ -26,16 +34,21 @@ public sealed class StagingPipeline
     private Exception? _firstFailure;
 
     // ReSharper disable once ConvertToPrimaryConstructor
-    public StagingPipeline(RemoteTreeWalker walker, Func<RemoteFileEntry, CancellationToken, Task> downloadEntry,
-        Func<WalkResult, CancellationToken, Task> onWalkCompleted, int maxParallelDownloads)
+    public StagingPipeline(RemoteTreeWalker walker, Func<RemoteFileEntry, CancellationToken, Task<bool>> downloadEntry,
+        Func<WalkResult, CancellationToken, Task> onWalkCompleted, int maxParallelDownloads, int downloadRetryCount,
+        TimeSpan downloadRetryDelay)
     {
         _walker = walker;
         _downloadEntry = downloadEntry;
         _onWalkCompleted = onWalkCompleted;
         _maxParallelDownloads = Math.Max(1, maxParallelDownloads);
+        _downloadRetryCount = downloadRetryCount;
+        _downloadRetryDelay = downloadRetryDelay;
     }
 
-    public async Task<WalkResult> RunAsync(CancellationToken cancellationToken)
+    //აბრუნებს დათვალიერების შედეგს და იმ ფაილებს, რომელთა ჩამოტვირთვაც ყველა მცდელობის შემდეგაც ვერ მოხერხდა
+    public async Task<(WalkResult WalkResult, List<RemoteFileEntry> FailedFiles)> RunAsync(
+        CancellationToken cancellationToken)
     {
         // ReSharper disable once using
         using var pipelineCts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
@@ -82,7 +95,31 @@ public sealed class StagingPipeline
             throw new UsbCopyJobException("Staging was interrupted unexpectedly", e);
         }
 
-        return await walkTask;
+        return (await walkTask, await RetryFailedEntries(cancellationToken));
+    }
+
+    //ჩავარდნილი ფაილების დამატებითი მცდელობები ძირითადი გავლის შემდეგ, რიგ-რიგობით; ყოველ გავლას პაუზა უძღვის,
+    //რომ დროებით მიზეზს (დაკავებული ფაილი, ქსელის წყვეტა) გავლის დრო ჰქონდეს
+    private async Task<List<RemoteFileEntry>> RetryFailedEntries(CancellationToken cancellationToken)
+    {
+        List<RemoteFileEntry> failedEntries = [.. _failedEntries];
+        for (int attempt = 0; attempt < _downloadRetryCount && failedEntries.Count > 0; attempt++)
+        {
+            await Task.Delay(_downloadRetryDelay, cancellationToken);
+
+            List<RemoteFileEntry> stillFailedEntries = [];
+            foreach (RemoteFileEntry entry in failedEntries)
+            {
+                if (!await Task.Run(() => _downloadEntry(entry, cancellationToken), cancellationToken))
+                {
+                    stillFailedEntries.Add(entry);
+                }
+            }
+
+            failedEntries = stillFailedEntries;
+        }
+
+        return failedEntries;
     }
 
     private async Task<WalkResult> Walk(ChannelWriter<RemoteFileEntry> writer, CancellationToken cancellationToken)
@@ -108,7 +145,10 @@ public sealed class StagingPipeline
         {
             await foreach (RemoteFileEntry entry in reader.ReadAllAsync(cancellationToken))
             {
-                await _downloadEntry(entry, cancellationToken);
+                if (!await _downloadEntry(entry, cancellationToken))
+                {
+                    _failedEntries.Enqueue(entry);
+                }
             }
         }
         catch (Exception e)

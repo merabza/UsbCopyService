@@ -36,6 +36,33 @@ public sealed class RemoteTreeWalkerTests
     }
 
     [Fact]
+    public async Task CollectAsync_PathsDifferingOnlyByCase_SelectsFirstAndReportsTheOther()
+    {
+        // Arrange: a case-sensitive source may hold both, a Windows staging folder cannot
+        var fileManager = new FakeFileManager();
+        fileManager.AddFile("Exchange/ELITE-app.zip");
+        fileManager.AddFile("Exchange/Elite-app.zip");
+        fileManager.AddFile("Exchange/other.zip");
+        RemoteTreeWalker walker = CreateWalker(fileManager, []);
+        int handedOver = 0;
+
+        // Act
+        WalkResult result = await walker.CollectAsync((_, _) =>
+        {
+            handedOver++;
+            return ValueTask.CompletedTask;
+        });
+
+        // Assert
+        string[] expectedFiles = ["Exchange/ELITE-app.zip", "Exchange/other.zip"];
+        Assert.Equal(expectedFiles, result.Files.Select(file => file.WirePath));
+        Assert.Equal(2, handedOver);
+        FailedFile conflict = Assert.Single(result.ConflictingFiles);
+        Assert.Equal("Exchange/Elite-app.zip", conflict.WirePath);
+        Assert.Contains("Exchange/ELITE-app.zip", conflict.Reason, StringComparison.Ordinal);
+    }
+
+    [Fact]
     public async Task CollectAsync_HandsOverFolderFilesBeforeDescendingIntoSubfolders()
     {
         // Arrange

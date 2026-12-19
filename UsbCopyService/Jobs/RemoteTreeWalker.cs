@@ -21,6 +21,12 @@ public sealed class RemoteTreeWalker
     private readonly FileManager _fileManager;
     private readonly StagingProgress _progress;
 
+    //რეგისტრისადმი მგრძნობიარე წყაროზე (მაგ. Linux FTP) შეიძლება არსებობდეს ფაილები, რომელთა გზაც მხოლოდ რეგისტრით
+    //განსხვავდება. Windows-ზე ისინი ერთსა და იმავე ფაილში ჩაიწერებოდა (ერთდროული ჩამოტვირთვები ერთმანეთს
+    //დაეჯახებოდა, კლიენტთან კი ერთი მეორეს გადაეწერებოდა), ამიტომ მხოლოდ პირველი შეირჩევა
+    private readonly List<FailedFile> _conflictingFiles = [];
+    private readonly Dictionary<string, string> _selectedWirePaths = new(StringComparer.OrdinalIgnoreCase);
+
     // ReSharper disable once ConvertToPrimaryConstructor
     public RemoteTreeWalker(FileManager fileManager, string[] excludes, HashSet<string> existingFiles,
         StagingProgress progress)
@@ -37,7 +43,7 @@ public sealed class RemoteTreeWalker
         List<RemoteFileEntry> files = [];
         var skippedExisting = 0;
         await ProcessFolder(files, null, onFileSelected, () => skippedExisting++, cancellationToken);
-        return new WalkResult(files, skippedExisting);
+        return new WalkResult(files, skippedExisting, _conflictingFiles);
     }
 
     private async Task ProcessFolder(List<RemoteFileEntry> files, string? afterRootPath,
@@ -69,6 +75,13 @@ public sealed class RemoteTreeWalker
             if (_existingFiles.Contains(wirePath))
             {
                 onSkippedExisting();
+                continue;
+            }
+
+            if (!_selectedWirePaths.TryAdd(wirePath, wirePath))
+            {
+                _conflictingFiles.Add(new FailedFile(wirePath,
+                    $"its path differs only by letter case from {_selectedWirePaths[wirePath]}"));
                 continue;
             }
 

@@ -33,6 +33,9 @@ public sealed class JobState
 
     public long BytesTransferred { get; set; }
 
+    //ფაილები, რომელთა კოპირებაც ვერ მოხერხდა (მიზეზით) — სამუშაოს ბოლოს კლიენტს ეცნობება
+    public List<FailedFile> FailedFiles { get; set; } = [];
+
     public DateTime CreatedAtUtc { get; set; }
 
     public DateTime UpdatedAtUtc { get; set; }

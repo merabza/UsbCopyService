@@ -60,6 +60,8 @@ public sealed class JobTestEnvironment : IDisposable
             PartMaxSizeMb = 2,
             AckTimeoutMinutes = 1,
             MaxParallelDownloads = 3,
+            DownloadRetryCount = 2,
+            DownloadRetryDelaySeconds = 0,
             FileStorages = { ["Local"] = new FileStorageData { FileStoragePath = SourceDir } },
             Projects = { ["Test"] = new UsbCopyServiceProjectSettings { FileStorageName = "Local" } }
         };

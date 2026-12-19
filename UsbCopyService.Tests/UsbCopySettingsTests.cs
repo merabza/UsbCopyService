@@ -18,6 +18,8 @@ public sealed class UsbCopySettingsTests
         Assert.Equal(60, settings.AckTimeoutMinutes);
         Assert.Equal(1440, settings.DetachedJobTtlMinutes);
         Assert.Equal(3, settings.MaxParallelDownloads);
+        Assert.Equal(3, settings.DownloadRetryCount);
+        Assert.Equal(30, settings.DownloadRetryDelaySeconds);
         Assert.True(settings.CleanWorkPathOnStart);
         Assert.Empty(settings.FileStorages);
         Assert.Empty(settings.ExcludeSets);
@@ -30,7 +32,11 @@ public sealed class UsbCopySettingsTests
         // Arrange
         var settings = new UsbCopySettings
         {
-            SmallFileMaxSizeMb = 3, ArchiveVolumeMaxSizeMb = 5000, PartMaxSizeMb = 7, DetachedJobTtlMinutes = 90
+            SmallFileMaxSizeMb = 3,
+            ArchiveVolumeMaxSizeMb = 5000,
+            PartMaxSizeMb = 7,
+            DetachedJobTtlMinutes = 90,
+            DownloadRetryDelaySeconds = 45
         };
 
         // Act & Assert
@@ -38,5 +44,6 @@ public sealed class UsbCopySettingsTests
         Assert.Equal(5000L * 1024 * 1024, settings.ArchiveVolumeMaxSizeBytes);
         Assert.Equal(7L * 1024 * 1024, settings.PartMaxSizeBytes);
         Assert.Equal(TimeSpan.FromMinutes(90), settings.DetachedJobTtl);
+        Assert.Equal(TimeSpan.FromSeconds(45), settings.DownloadRetryDelay);
     }
 }
